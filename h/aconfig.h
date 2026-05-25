@@ -64,8 +64,15 @@
 # if defined(__APPLE__)
 #  define UNIX_APPLE
 #  undef  UNIX_X11
+#  undef  UNIX_WAYLAND
 # else
-#  define UNIX_X11
+#  if defined(USE_WAYLAND)
+#   define UNIX_WAYLAND
+#   undef  UNIX_X11
+#  else
+#   define UNIX_X11
+#   undef  UNIX_WAYLAND
+#  endif
 #  undef  UNIX_APPLE
 # endif
 #endif

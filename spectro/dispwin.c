@@ -107,6 +107,12 @@
 #  include "ucmm.h"
 # endif
 #endif
+#if defined(UNIX_WAYLAND)
+# include <sys/mman.h>
+# include <fcntl.h>
+# include <wayland-client.h>
+# include "xdg-shell-client-protocol.h"
+#endif
 
 #ifdef UNIX_APPLE
 
@@ -1241,6 +1247,35 @@ disppath **get_displays() {
 	XCloseDisplay(mydisplay);
 
 #endif /* UNIX X11 */
+
+#if defined(UNIX_WAYLAND)
+	{
+		/* For now, enumerate a single default display. */
+		/* Full monitor enumeration will use org.gnome.Mutter.ColorManager D-Bus. */
+		int ndisps = 0;
+
+		if ((disps = (disppath **)calloc(sizeof(disppath *), 1 + 1)) == NULL) {
+			debugr("get_displays failed on malloc\n");
+			return NULL;
+		}
+
+		if ((disps[ndisps] = (disppath *)calloc(sizeof(disppath), 1)) == NULL) {
+			free(disps);
+			debugr("get_displays failed on malloc\n");
+			return NULL;
+		}
+
+		disps[ndisps]->name = strdup("wayland-0");
+		disps[ndisps]->description = strdup("Wayland display 1");
+		disps[ndisps]->sx = 0;
+		disps[ndisps]->sy = 0;
+		disps[ndisps]->sw = 1920;
+		disps[ndisps]->sh = 1080;
+		ndisps++;
+
+		disps[ndisps] = NULL;
+	}
+#endif /* UNIX_WAYLAND */
 
 	return disps;
 }
@@ -4341,6 +4376,44 @@ double r, double g, double b	/* Color values 0.0 - 1.0 */
 	}
 #endif	/* UNXI X11 */
 
+#if defined(UNIX_WAYLAND)
+	{
+		uint32_t pixel;
+		int i, npix;
+
+		pixel = (0xff << 24)
+		      | ((int)(p->r_rgb[0] * 255.0 + 0.5) << 16)
+		      | ((int)(p->r_rgb[1] * 255.0 + 0.5) << 8)
+		      | ((int)(p->r_rgb[2] * 255.0 + 0.5));
+
+		debugr2((errout,"dispwin_set_color about to paint color %f %f %f\n",
+		         p->r_rgb[0], p->r_rgb[1], p->r_rgb[2]));
+
+		if (p->fullscreen) {
+			/* Fill entire buffer black first */
+			npix = p->ww * p->wh;
+			for (i = 0; i < npix; i++)
+				p->wl_pixdata[i] = 0xff000000;
+
+			/* Fill the test patch area */
+			for (int y = p->ty; y < p->ty + p->th; y++)
+				for (int x = p->tx; x < p->tx + p->tw; x++)
+					p->wl_pixdata[y * p->ww + x] = pixel;
+		} else {
+			npix = p->ww * p->wh;
+			for (i = 0; i < npix; i++)
+				p->wl_pixdata[i] = pixel;
+		}
+
+		wl_surface_attach(p->wl_surface, p->wl_buffer, 0, 0);
+		wl_surface_damage_buffer(p->wl_surface, 0, 0, p->ww, p->wh);
+		wl_surface_commit(p->wl_surface);
+		wl_display_roundtrip(p->wl_display);
+
+		debugr2((errout,"dispwin_set_color paint done\n"));
+	}
+#endif /* UNIX_WAYLAND */
+
 	if (p->callout != NULL) {
 		int rv;
 		char *cmd;
@@ -4547,6 +4620,44 @@ dispwin *p
 		free(p->edid);
 
 #endif	/* UNXI X11 */
+
+	/* -------------------------------------------------- */
+#if defined(UNIX_WAYLAND)
+	debugr("About to close Wayland display\n");
+
+	if (p->wl_buffer != NULL)
+		wl_buffer_destroy(p->wl_buffer);
+
+	if (p->wl_pixdata != NULL && p->wl_pixdata != MAP_FAILED)
+		munmap(p->wl_pixdata, p->wl_bufsize);
+
+	if (p->xdg_toplevel != NULL)
+		xdg_toplevel_destroy(p->xdg_toplevel);
+
+	if (p->xdg_surface != NULL)
+		xdg_surface_destroy(p->xdg_surface);
+
+	if (p->wl_surface != NULL)
+		wl_surface_destroy(p->wl_surface);
+
+	if (p->xdg_wm_base != NULL)
+		xdg_wm_base_destroy(p->xdg_wm_base);
+
+	if (p->wl_shm != NULL)
+		wl_shm_destroy(p->wl_shm);
+
+	if (p->wl_compositor != NULL)
+		wl_compositor_destroy(p->wl_compositor);
+
+	if (p->wl_registry != NULL)
+		wl_registry_destroy(p->wl_registry);
+
+	if (p->wl_display != NULL) {
+		wl_display_disconnect(p->wl_display);
+		p->wl_display = NULL;
+	}
+	debugr("finished\n");
+#endif /* UNIX_WAYLAND */
 	/* -------------------------------------------------- */
 
 	if (p->name != NULL) {
@@ -4859,6 +4970,101 @@ void dispwin_set_default_delays(dispwin *p) {
 	p->do_update_del = 1;			/* Default this to on */
 }
 
+/* -------------------------------------------------- */
+/* Wayland helpers */
+#if defined(UNIX_WAYLAND)
+
+static int wl_create_shm_buffer(dispwin *p, int width, int height) {
+	int stride = width * 4;
+	int size = stride * height;
+	char name[] = "/tmp/argyll-shm-XXXXXX";
+	int fd;
+	struct wl_shm_pool *pool;
+
+	fd = mkstemp(name);
+	if (fd < 0)
+		return 1;
+	unlink(name);
+
+	if (ftruncate(fd, size) < 0) {
+		close(fd);
+		return 1;
+	}
+
+	p->wl_pixdata = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p->wl_pixdata == MAP_FAILED) {
+		close(fd);
+		return 1;
+	}
+	p->wl_bufsize = size;
+
+	pool = wl_shm_create_pool(p->wl_shm, fd, size);
+	p->wl_buffer = wl_shm_pool_create_buffer(pool, 0, width, height,
+	                                          stride, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+
+	return 0;
+}
+
+static void wl_xdg_surface_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
+	dispwin *p = data;
+	xdg_surface_ack_configure(surface, serial);
+	p->wl_configured = 1;
+}
+
+static const struct xdg_surface_listener wl_xdg_surface_listener = {
+	.configure = wl_xdg_surface_configure,
+};
+
+static void wl_xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
+                                       int32_t width, int32_t height,
+                                       struct wl_array *states) {
+}
+
+static void wl_xdg_toplevel_close(void *data, struct xdg_toplevel *toplevel) {
+}
+
+static const struct xdg_toplevel_listener wl_xdg_toplevel_listener = {
+	.configure = wl_xdg_toplevel_configure,
+	.close = wl_xdg_toplevel_close,
+};
+
+static void wl_xdg_wm_base_ping(void *data, struct xdg_wm_base *wm_base, uint32_t serial) {
+	xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener wl_xdg_wm_base_listener = {
+	.ping = wl_xdg_wm_base_ping,
+};
+
+static void wl_registry_global(void *data, struct wl_registry *registry,
+                                uint32_t name, const char *interface, uint32_t version) {
+	dispwin *p = data;
+
+	if (strcmp(interface, wl_compositor_interface.name) == 0) {
+		p->wl_compositor = wl_registry_bind(registry, name,
+		                                     &wl_compositor_interface, 4);
+	} else if (strcmp(interface, wl_shm_interface.name) == 0) {
+		p->wl_shm = wl_registry_bind(registry, name,
+		                              &wl_shm_interface, 1);
+	} else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
+		p->xdg_wm_base = wl_registry_bind(registry, name,
+		                                    &xdg_wm_base_interface, 1);
+		xdg_wm_base_add_listener(p->xdg_wm_base, &wl_xdg_wm_base_listener, p);
+	}
+}
+
+static void wl_registry_global_remove(void *data, struct wl_registry *registry, uint32_t name) {
+}
+
+static const struct wl_registry_listener wl_registry_listener = {
+	.global = wl_registry_global,
+	.global_remove = wl_registry_global_remove,
+};
+
+#endif /* UNIX_WAYLAND */
+/* -------------------------------------------------- */
 
 /* Create a RAMDAC access and display test window, default grey */
 dispwin *new_dispwin(
@@ -5938,6 +6144,138 @@ int ddebug						/* >0 to print debug statements to stderr */
 		XFree(vinfo); vinfo = NULL;
 	}
 #endif	/* UNIX X11 */
+
+	/* -------------------------------------------------- */
+#if defined(UNIX_WAYLAND)
+	{
+		int wi, he;
+
+		p->wl_display = wl_display_connect(NULL);
+		if (!p->wl_display) {
+			debugrr2((errout,"new_dispwin: Unable to connect to Wayland display\n"));
+			dispwin_del(p);
+			return NULL;
+		}
+		debugrr2((errout,"new_dispwin: Connected to Wayland display OK\n"));
+
+		if ((p->name = strdup("wayland-0")) == NULL) {
+			debugr2((errout,"new_dispwin: Malloc failed\n"));
+			dispwin_del(p);
+			return NULL;
+		}
+		if ((p->description = strdup(disp->description)) == NULL) {
+			debugr2((errout,"new_dispwin: Malloc failed\n"));
+			dispwin_del(p);
+			return NULL;
+		}
+
+		p->wl_registry = wl_display_get_registry(p->wl_display);
+		wl_registry_add_listener(p->wl_registry, &wl_registry_listener, p);
+		wl_display_roundtrip(p->wl_display);
+
+		if (p->wl_compositor == NULL || p->wl_shm == NULL || p->xdg_wm_base == NULL) {
+			debugr2((errout,"new_dispwin: Missing required Wayland globals\n"));
+			dispwin_del(p);
+			return NULL;
+		}
+
+		/* Frame buffer is always 8-bit per component for Wayland shm */
+		p->fdepth = 8;
+		p->rdepth = 8;
+		p->edepth = 8;
+		p->ndepth = 0;
+		p->nent = 0;
+
+		if (nowin == 0) {
+			wi = disp->sw;
+			he = disp->sh;
+
+			if (p->fullscreen) {
+				int pw = (int)(width * (double)disp->sw / 300.0 + 0.5);  /* approximate mm to px */
+				int ph = (int)(height * (double)disp->sh / 200.0 + 0.5);
+				if (pw > disp->sw) pw = disp->sw;
+				if (ph > disp->sh) ph = disp->sh;
+
+				p->tx = (int)((hoff * 0.5 + 0.5) * (wi - pw) + 0.5);
+				p->ty = (int)((voff * 0.5 + 0.5) * (he - ph) + 0.5);
+				p->tw = pw;
+				p->th = ph;
+			} else {
+				wi = (int)(width * (double)disp->sw / 300.0 + 0.5);
+				he = (int)(height * (double)disp->sh / 200.0 + 0.5);
+				if (wi > disp->sw) wi = disp->sw;
+				if (he > disp->sh) he = disp->sh;
+
+				p->tx = 0;
+				p->ty = 0;
+				p->tw = wi;
+				p->th = he;
+			}
+			p->ww = wi;
+			p->wh = he;
+
+			debugrr2((errout,"new_dispwin: Wayland window %d x %d, patch at %d,%d %d x %d\n",
+			          p->ww, p->wh, p->tx, p->ty, p->tw, p->th));
+
+			/* Create surface and xdg shell objects */
+			p->wl_surface = wl_compositor_create_surface(p->wl_compositor);
+			p->xdg_surface = xdg_wm_base_get_xdg_surface(p->xdg_wm_base, p->wl_surface);
+			xdg_surface_add_listener(p->xdg_surface, &wl_xdg_surface_listener, p);
+
+			p->xdg_toplevel = xdg_surface_get_toplevel(p->xdg_surface);
+			xdg_toplevel_add_listener(p->xdg_toplevel, &wl_xdg_toplevel_listener, p);
+			xdg_toplevel_set_title(p->xdg_toplevel, "TestWin");
+			xdg_toplevel_set_app_id(p->xdg_toplevel, "com.argyllcms.testwin");
+
+			if (p->fullscreen)
+				xdg_toplevel_set_fullscreen(p->xdg_toplevel, p->wl_output);
+
+			wl_surface_commit(p->wl_surface);
+
+			/* Wait for the surface to be configured */
+			while (!p->wl_configured)
+				wl_display_roundtrip(p->wl_display);
+
+			/* Create the shm buffer */
+			if (wl_create_shm_buffer(p, p->ww, p->wh) != 0) {
+				debugr2((errout,"new_dispwin: Failed to create Wayland shm buffer\n"));
+				dispwin_del(p);
+				return NULL;
+			}
+
+			/* Fill with black initially */
+			{
+				int npix = p->ww * p->wh;
+				int i;
+				for (i = 0; i < npix; i++)
+					p->wl_pixdata[i] = 0xff000000;
+			}
+
+			wl_surface_attach(p->wl_surface, p->wl_buffer, 0, 0);
+			wl_surface_damage_buffer(p->wl_surface, 0, 0, p->ww, p->wh);
+			wl_surface_commit(p->wl_surface);
+			wl_display_roundtrip(p->wl_display);
+
+			/* Install signal handler for cleanup */
+			dispwin_install_signal_handlers(p);
+
+			/* Inhibit idle/screensaver via xdg-desktop-portal */
+			{
+				char cmd[256];
+				snprintf(cmd, sizeof(cmd),
+				    "gdbus call --session --dest org.freedesktop.portal.Desktop "
+				    "--object-path /org/freedesktop/portal/desktop "
+				    "--method org.freedesktop.portal.Inhibit.Inhibit "
+				    "'' 8 '{}' 2>/dev/null >/dev/null &");
+				system(cmd);
+			}
+
+			debugr("Wayland window created\n");
+		} else {
+			dispwin_install_signal_handlers(p);
+		}
+	}
+#endif /* UNIX_WAYLAND */
 	/* -------------------------------------------------- */
 
 	/* Save the original ramdac, which gets restored on exit */

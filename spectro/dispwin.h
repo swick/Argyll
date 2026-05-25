@@ -97,6 +97,11 @@ WINSHLWAPI LPWSTR WINAPI PathFindFileNameW(LPCWSTR);
 #include <X11/extensions/dpms.h>
 #endif /* UNIX_X11 */
 
+#if defined(UNIX_WAYLAND)
+#include <wayland-client.h>
+#include "xdg-shell-client-protocol.h"
+#endif /* UNIX_WAYLAND */
+
 /* - - - - - - - - - - - - - - - - - - - - - - - */
 
 /* Profile instalation/association scope */
@@ -138,6 +143,10 @@ typedef struct {
 	Atom icc_out_atom;			/* ICC profile atom for this output */
 #endif /* randr >= V 1.2 */
 #endif /* UNIX_X11 */
+#if defined(UNIX_WAYLAND)
+	struct wl_output *output;		/* Wayland output for this display */
+	uint32_t output_id;				/* Global registry id */
+#endif /* UNIX_WAYLAND */
 } disppath;
 
 /* Return pointer to list of disppath. Last will be NULL. */
@@ -320,8 +329,30 @@ struct _dispwin {
 	int kdessrunning;			/* Disabled kde screensaver and is was enabled */
 
 	int dpmsenabled;			/* DPMS is enabled */
-	
+
 #endif /* UNIX_X11 */
+
+#if defined(UNIX_WAYLAND)
+	struct wl_display *wl_display;
+	struct wl_registry *wl_registry;
+	struct wl_compositor *wl_compositor;
+	struct wl_shm *wl_shm;
+	struct xdg_wm_base *xdg_wm_base;
+
+	struct wl_surface *wl_surface;
+	struct xdg_surface *xdg_surface;
+	struct xdg_toplevel *xdg_toplevel;
+
+	struct wl_output *wl_output;		/* Target output */
+
+	struct wl_buffer *wl_buffer;
+	uint32_t *wl_pixdata;				/* Pixel data for shm buffer */
+	int wl_bufsize;						/* Buffer size in bytes */
+
+	int inhibit_cookie;					/* org.freedesktop.portal.Inhibit cookie, 0 if none */
+
+	int wl_configured;					/* xdg_surface has been configured */
+#endif /* UNIX_WAYLAND */
 
 	void *pcntx;				/* Private context (ie., webwin, ccwin) */
 	volatile unsigned int ncix, ccix;	/* Counters to trigger webwin colorchange */
