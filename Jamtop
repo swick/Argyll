@@ -89,9 +89,15 @@ if $(UNIX) {
 
 	# Hmm. Would be nice to use pkg-config here, if system has it.
 	} else if $(USE_WAYLAND) {
-		LINKFLAGS += -ldl -lrt ;
-		GUILINKFLAGS += -lwayland-client -lcairo ;
+		LINKFLAGS += -ldl -lrt -llzma ;
 		DEFINES += USE_WAYLAND ;
+		# xdg-shell protocol — compile once into a static lib, link into GUI binaries
+		WLPROTO_OBJ = $(TOP)/spectro/xdg-shell-protocol.o ;
+		WLPROTO_LIB = $(TOP)/spectro/libwlproto.a ;
+		GenFileNND $(WLPROTO_OBJ) : cc -c -o $(WLPROTO_OBJ) $(TOP)/spectro/xdg-shell-protocol.c ;
+		GenFileNND $(WLPROTO_LIB) : ar rcs $(WLPROTO_LIB) $(WLPROTO_OBJ) ;
+		DEPENDS $(WLPROTO_LIB) : $(WLPROTO_OBJ) ;
+		GUILINKFLAGS += $(WLPROTO_LIB) -lwayland-client -lcairo ;
 	} else {
 		if [ GLOB /usr/X11R6/include/X11 : X.h ] {
 			LibWinH = /usr/X11R6/include ;

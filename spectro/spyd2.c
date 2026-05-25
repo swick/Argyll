@@ -2898,7 +2898,7 @@ spyd2_init_coms(inst *pp, baud_rate br, flow_control fc, double tout) {
 #endif
 
 #ifdef NEVER	/* Don't want this now that we avoid 2nd set_config on Linux */
-#if defined(UNIX_X11)		/* Linux*/
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)		/* Linux*/
 	/* On Linux the Spyder 2 doesn't work reliably unless each */
 	/* read is preceeded by a reset endpoint. */
 	if (p->dtype == instSpyder1

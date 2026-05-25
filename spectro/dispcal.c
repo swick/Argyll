@@ -5596,7 +5596,7 @@ int main(int argc, char *argv[]) {
 #ifdef UNIX_APPLE
 			wh->platform = icSigMacintosh;
 #endif
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 			wh->platform = icmSig_nix;
 #endif
 		}

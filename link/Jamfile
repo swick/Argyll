@@ -16,7 +16,7 @@ InstallBin $(DESTDIR)$(PREFIX)/bin : $(Executables) ;
 
 HDRS = ../h ../icc ../rspl ../plot ../numlib $(TIFFINC) ;
 LINKLIBS = $(TIFFLIB) $(JPEGLIB) ../icc/libicc ../plot/libplot
-../numlib/libnum ../numlib/libui $(LibWin) ;
+../numlib/libnum ../numlib/libui $(LibWin)  ;
 
 LINKFLAGS += $(GUILINKFLAGS) ;
 

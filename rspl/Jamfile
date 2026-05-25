@@ -24,7 +24,7 @@ Headers = rspl.h ;
 Library librspl : rspl.c $(SCAT).c rev.c gam.c spline.c opt.c : : : ../h ../numlib ../plot ;
 
 HDRS = ../h ../numlib ../plot $(TIFFINC) ;
-LINKLIBS = librspl ../plot/libplot ../numlib/libnum ../numlib/libui ../plot/libvrml ../icc/libicc $(TIFFLIB) $(JPEGLIB) ;
+LINKLIBS = librspl ../plot/libplot ../numlib/libnum ../numlib/libui ../plot/libvrml ../icc/libicc $(TIFFLIB) $(JPEGLIB)  ;
 
 # Test programs
 LINKFLAGS += $(GUILINKFLAGS) ;

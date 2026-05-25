@@ -454,7 +454,7 @@ colorhug_init_coms(inst *pp, baud_rate br, flow_control fc, double tout) {
 
 		a1logd(p->log, 3, "colorhug_init_coms: About to init USB\n");
 
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 		usbflags |= icomuf_detach;
 		/* Some Linux drivers can't open the device a second time, so */
 		/* use the reset on close workaround. */

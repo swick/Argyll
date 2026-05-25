@@ -130,7 +130,7 @@ oem_target oemtargs = {
 		{ NULL }
 	}
 #endif /* UNIX_APPLE */
-#ifdef UNIX_X11
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 	{	/* Installed files */
 		{ NULL }
 	},
@@ -165,7 +165,7 @@ oem_target oemtargs = {
 		{ "/Installer/ColorMunkiDisplaySetup.exe", targ_i1d3_edr },
 		{ NULL }
 	}
-#endif /* UNIX_X11 */
+#endif /* UNIX_X11 || UNIX_WAYLAND */
 };
 
 #if defined(UNIX_APPLE)
@@ -670,7 +670,7 @@ static xfile *locate_volume(int verb) {
 	}
 #endif /* UNIX_APPLE */
 
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 		{
 			int j;
 

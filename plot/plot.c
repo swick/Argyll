@@ -3120,6 +3120,614 @@ plot_info *pdp
 
 #endif /* UNIX_X11 */
 
+/* ********************************** Wayland + cairo version ********************** */
+#ifdef UNIX_WAYLAND
+
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <wayland-client.h>
+#include <cairo/cairo.h>
+#include "xdg-shell-client-protocol.h"
+
+#ifdef DODEBUG
+# define debugf(xx)	printf xx
+#else
+# define debugf(xx)
+#endif
+
+struct wl_plot_ctx {
+	struct wl_display *display;
+	struct wl_registry *registry;
+	struct wl_compositor *compositor;
+	struct wl_shm *shm;
+	struct xdg_wm_base *wm_base;
+	struct wl_surface *surface;
+	struct xdg_surface *xdg_surface;
+	struct xdg_toplevel *xdg_toplevel;
+	struct wl_buffer *buffer;
+	void *shm_data;
+	int shm_size;
+	int width, height;
+	int configured;
+	int done;
+};
+
+static void wl_plot_xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32_t serial) {
+	struct wl_plot_ctx *ctx = data;
+	xdg_surface_ack_configure(xdg_surface, serial);
+	ctx->configured = 1;
+}
+
+static const struct xdg_surface_listener wl_plot_xdg_surface_listener = {
+	.configure = wl_plot_xdg_surface_configure,
+};
+
+static void wl_plot_xdg_toplevel_configure(void *data, struct xdg_toplevel *t,
+		int32_t w, int32_t h, struct wl_array *states) {
+	struct wl_plot_ctx *ctx = data;
+	if (w > 0 && h > 0) {
+		ctx->width = w;
+		ctx->height = h;
+	}
+}
+
+static void wl_plot_xdg_toplevel_close(void *data, struct xdg_toplevel *t) {
+	struct wl_plot_ctx *ctx = data;
+	ctx->done = 1;
+}
+
+static void wl_plot_xdg_toplevel_configure_bounds(void *data, struct xdg_toplevel *t,
+		int32_t w, int32_t h) {}
+
+static void wl_plot_xdg_toplevel_wm_capabilities(void *data, struct xdg_toplevel *t,
+		struct wl_array *caps) {}
+
+static const struct xdg_toplevel_listener wl_plot_xdg_toplevel_listener = {
+	.configure = wl_plot_xdg_toplevel_configure,
+	.close = wl_plot_xdg_toplevel_close,
+	.configure_bounds = wl_plot_xdg_toplevel_configure_bounds,
+	.wm_capabilities = wl_plot_xdg_toplevel_wm_capabilities,
+};
+
+static void wl_plot_wm_base_ping(void *data, struct xdg_wm_base *wm_base, uint32_t serial) {
+	xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener wl_plot_wm_base_listener = {
+	.ping = wl_plot_wm_base_ping,
+};
+
+static void wl_plot_registry_global(void *data, struct wl_registry *registry,
+		uint32_t name, const char *interface, uint32_t version) {
+	struct wl_plot_ctx *ctx = data;
+	if (strcmp(interface, wl_compositor_interface.name) == 0)
+		ctx->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 4);
+	else if (strcmp(interface, wl_shm_interface.name) == 0)
+		ctx->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+	else if (strcmp(interface, xdg_wm_base_interface.name) == 0) {
+		ctx->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 4);
+		xdg_wm_base_add_listener(ctx->wm_base, &wl_plot_wm_base_listener, ctx);
+	}
+}
+
+static void wl_plot_registry_global_remove(void *data, struct wl_registry *registry, uint32_t name) {}
+
+static const struct wl_registry_listener wl_plot_registry_listener = {
+	.global = wl_plot_registry_global,
+	.global_remove = wl_plot_registry_global_remove,
+};
+
+static int wl_plot_create_shm_buffer(struct wl_plot_ctx *ctx) {
+	int stride = ctx->width * 4;
+	int size = stride * ctx->height;
+	char name[] = "/tmp/argyll-plot-XXXXXX";
+	int fd;
+	struct wl_shm_pool *pool;
+
+	fd = mkstemp(name);
+	if (fd < 0)
+		return -1;
+	unlink(name);
+
+	if (ftruncate(fd, size) < 0) {
+		close(fd);
+		return -1;
+	}
+
+	ctx->shm_data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (ctx->shm_data == MAP_FAILED) {
+		close(fd);
+		return -1;
+	}
+	ctx->shm_size = size;
+
+	pool = wl_shm_create_pool(ctx->shm, fd, size);
+	ctx->buffer = wl_shm_pool_create_buffer(pool, 0, ctx->width, ctx->height,
+			stride, WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	return 0;
+}
+
+static void wl_plot_destroy_buffer(struct wl_plot_ctx *ctx) {
+	if (ctx->buffer) {
+		wl_buffer_destroy(ctx->buffer);
+		ctx->buffer = NULL;
+	}
+	if (ctx->shm_data && ctx->shm_data != MAP_FAILED) {
+		munmap(ctx->shm_data, ctx->shm_size);
+		ctx->shm_data = NULL;
+	}
+}
+
+static void wl_DoPlot(cairo_t *cr, plot_info *pdp);
+
+static void wl_xtick(cairo_t *cr, plot_info *pdp, double x, char *lab);
+static void wl_ytick(cairo_t *cr, plot_info *pdp, double y, char *lab);
+static void wl_loose_label(cairo_t *cr, plot_info *pdp,
+	double min, double max,
+	void (*pfunc)(cairo_t *, plot_info *, double, char *));
+
+static int do_plot_imp(
+	int flags,
+    double xmin, double xmax, double ymin, double ymax,
+	double ratio,
+	int dowait,
+    double *x1, double *x2,
+    double *yy[MXGPHS], plot_col *ncols, char **ntext,
+	int n,
+	double *x7, double *y7, plot_col *mcols, char **mtext,
+    int m,
+	double *x8, double *y8, double *x9, double *y9, plot_col *ocols,
+	int o,
+	double *xp, double *yp, plot_sym *tp, plot_col *pcols, char **ptext,
+	int p
+) {
+	static struct wl_plot_ctx ctx;
+	static int first = 1;
+
+	if (dolog) do_log_imp(
+		flags,
+	    xmin, xmax, ymin, ymax, ratio,
+		dowait,
+		x1, x2, yy, ncols, ntext, n,
+		x7, y7, mcols, mtext, m,
+		x8, y8, x9, y9, ocols, o,
+		xp, yp, tp, pcols, ptext, p);
+
+	{
+		int j;
+		double xr, yr;
+
+		pd.flags = flags;
+		pd.dowait = dowait;
+		pd.ratio = ratio;
+
+		pd.mnx = xmin;
+		pd.mny = ymin;
+		pd.mxx = xmax;
+		pd.mxy = ymax;
+
+		xr = pd.mxx - pd.mnx;
+		yr = pd.mxy - pd.mny;
+		if (xr < 1e-6) xr = 1e-6;
+		if (yr < 1e-6) yr = 1e-6;
+		pd.mnx -= xr/10.0;
+		pd.mxx += xr/10.0;
+		pd.mny -= yr/10.0;
+		pd.mxy += yr/10.0;
+
+		if (x2 == NULL)
+			pd.graph = 1;
+		else
+			pd.graph = 0;
+		pd.x1 = x1;
+		pd.x2 = x2;
+		if (yy != NULL) {
+			for (j = 0; j < MXGPHS; j++)
+				pd.yy[j] = yy[j];
+		} else {
+			for (j = 0; j < MXGPHS; j++)
+				pd.yy[j] = NULL;
+		}
+		pd.ncols = ncols;
+		pd.ntext = ntext;
+		pd.n = abs(n);
+
+		if (n < 0) {
+			double tt;
+			tt = pd.mxx;
+			pd.mxx = pd.mnx;
+			pd.mnx = tt;
+			pd.revx = 1;
+		} else {
+			pd.revx = 0;
+		}
+		pd.x7 = x7;
+		pd.y7 = y7;
+		pd.mcols = mcols;
+		pd.mtext = mtext;
+		pd.m = abs(m);
+
+		pd.x8 = x8;
+		pd.y8 = y8;
+		pd.x9 = x9;
+		pd.y9 = y9;
+		pd.ocols = ocols;
+		pd.o = abs(o);
+
+		pd.xp = xp;
+		pd.yp = yp;
+		pd.tp = tp;
+		pd.pcols = pcols;
+		pd.ptext = ptext;
+		pd.p = abs(p);
+	}
+
+	{
+		ui_UsingGUI();
+
+		if (first) {
+			memset(&ctx, 0, sizeof(ctx));
+			ctx.width = (int)(DEFWWIDTH * ratio + 0.5);
+			ctx.height = DEFWHEIGHT;
+
+			ctx.display = wl_display_connect(NULL);
+			if (!ctx.display)
+				error("Unable to connect to Wayland display");
+
+			ctx.registry = wl_display_get_registry(ctx.display);
+			wl_registry_add_listener(ctx.registry, &wl_plot_registry_listener, &ctx);
+			wl_display_roundtrip(ctx.display);
+
+			if (!ctx.compositor || !ctx.shm || !ctx.wm_base)
+				error("Missing required Wayland globals");
+
+			ctx.surface = wl_compositor_create_surface(ctx.compositor);
+			ctx.xdg_surface = xdg_wm_base_get_xdg_surface(ctx.wm_base, ctx.surface);
+			xdg_surface_add_listener(ctx.xdg_surface, &wl_plot_xdg_surface_listener, &ctx);
+			ctx.xdg_toplevel = xdg_surface_get_toplevel(ctx.xdg_surface);
+			xdg_toplevel_add_listener(ctx.xdg_toplevel, &wl_plot_xdg_toplevel_listener, &ctx);
+			xdg_toplevel_set_title(ctx.xdg_toplevel, "plot");
+
+			wl_surface_commit(ctx.surface);
+			while (!ctx.configured)
+				wl_display_dispatch(ctx.display);
+
+			first = 0;
+		}
+
+		wl_plot_destroy_buffer(&ctx);
+		if (wl_plot_create_shm_buffer(&ctx) < 0)
+			error("Failed to create Wayland SHM buffer for plot");
+
+		pd.sx = 0;
+		pd.sy = 0;
+		pd.sw = ctx.width;
+		pd.sh = ctx.height;
+		pd.scx = (pd.sw - 10)/(pd.mxx - pd.mnx);
+		pd.scy = (pd.sh - 10)/(pd.mxy - pd.mny);
+
+		{
+			cairo_surface_t *cs;
+			cairo_t *cr;
+
+			cs = cairo_image_surface_create_for_data(
+				(unsigned char *)ctx.shm_data,
+				CAIRO_FORMAT_ARGB32,
+				ctx.width, ctx.height,
+				ctx.width * 4);
+			cr = cairo_create(cs);
+
+			/* White background */
+			cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+			cairo_paint(cr);
+
+			wl_DoPlot(cr, &pd);
+
+			cairo_destroy(cr);
+			cairo_surface_destroy(cs);
+		}
+
+		wl_surface_attach(ctx.surface, ctx.buffer, 0, 0);
+		wl_surface_damage_buffer(ctx.surface, 0, 0, ctx.width, ctx.height);
+		wl_surface_commit(ctx.surface);
+		wl_display_flush(ctx.display);
+
+		if (pd.dowait <= 0) {
+			if (pd.dowait < 0)
+				sleep(-pd.dowait);
+		} else {
+			ctx.done = 0;
+			while (!ctx.done) {
+				if (wl_display_dispatch(ctx.display) < 0)
+					break;
+			}
+		}
+	}
+	return 0;
+}
+
+void wl_xtick(cairo_t *cr, plot_info *pdp, double x, char *lab) {
+	int xx, yy;
+
+	xx = 10 + (int)((x - pdp->mnx) * pdp->scx + 0.5);
+	yy = pdp->sh - 10;
+
+	cairo_move_to(cr, xx, yy);
+	cairo_line_to(cr, xx, 0);
+	cairo_stroke(cr);
+
+	cairo_move_to(cr, xx - 6, yy);
+	cairo_show_text(cr, lab);
+}
+
+void wl_ytick(cairo_t *cr, plot_info *pdp, double y, char *lab) {
+	int xx, yy;
+
+	xx = 5;
+	yy = pdp->sh - 10 - (int)((y - pdp->mny) * pdp->scy + 0.5);
+
+	cairo_move_to(cr, xx, yy);
+	cairo_line_to(cr, pdp->sw, yy);
+	cairo_stroke(cr);
+
+	cairo_move_to(cr, xx, yy + 4);
+	cairo_show_text(cr, lab);
+}
+
+void wl_loose_label(cairo_t *cr, plot_info *pdp,
+	double min, double max,
+	void (*pfunc)(cairo_t *, plot_info *, double, char *)
+) {
+	char str[6], temp[20];
+	int nfrac;
+	double d;
+	double graphmin, graphmax;
+	double range, x;
+
+	range = nicenum(min - max, 0);
+	d = nicenum(range / (NTICK - 1), 1);
+	graphmin = floor(min / d) * d;
+	graphmax = ceil(max / d) * d;
+	nfrac = (int)MAX(-floor(log10(d)), 0);
+	sprintf(str, "%%.%df", nfrac);
+	for (x = graphmin; x < graphmax + 0.5 * d; x += d) {
+		sprintf(temp, str, x);
+		pfunc(cr, pdp, x, temp);
+	}
+}
+
+void wl_DoPlot(cairo_t *cr, plot_info *pdp) {
+	int i, j;
+	int lx, ly;
+	double dash_pattern[] = {5.0, 1.0};
+
+	cairo_select_font_face(cr, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 12);
+
+	/* Dashed grey lines for axes */
+	cairo_set_source_rgb(cr, 150.0/255.0, 150.0/255.0, 150.0/255.0);
+	cairo_set_line_width(cr, 1.0);
+	cairo_set_dash(cr, dash_pattern, 2, 0);
+
+	if (pdp->revx)
+		wl_loose_label(cr, pdp, pdp->mxx, pdp->mnx, wl_xtick);
+	else
+		wl_loose_label(cr, pdp, pdp->mnx, pdp->mxx, wl_xtick);
+	wl_loose_label(cr, pdp, pdp->mny, pdp->mxy, wl_ytick);
+
+	/* Reset to solid lines */
+	cairo_set_dash(cr, NULL, 0, 0);
+	cairo_set_line_width(cr, LTHICK);
+
+	if (pdp->graph) {
+		for (j = MXGPHS - 1; j >= 0; j--) {
+			double *yp = pdp->yy[j];
+
+			if (yp == NULL)
+				continue;
+
+			cairo_set_source_rgb(cr,
+				plot_colors[j][0] / 255.0,
+				plot_colors[j][1] / 255.0,
+				plot_colors[j][2] / 255.0);
+
+			lx = (int)((pdp->x1[0] - pdp->mnx) * pdp->scx + 0.5);
+			ly = (int)((yp[0] - pdp->mny) * pdp->scy + 0.5);
+
+			for (i = 0; i < pdp->n; i++) {
+				int cx, cy;
+				cx = (int)((pdp->x1[i] - pdp->mnx) * pdp->scx + 0.5);
+				cy = (int)((yp[i] - pdp->mny) * pdp->scy + 0.5);
+
+				cairo_move_to(cr, 10 + lx, pdp->sh - 10 - ly);
+				cairo_line_to(cr, 10 + cx, pdp->sh - 10 - cy);
+				cairo_stroke(cr);
+
+				if (pdp->flags & PLOTF_GRAPHCROSSES) {
+					cairo_move_to(cr, 10 + cx - 5, pdp->sh - 10 - cy - 5);
+					cairo_line_to(cr, 10 + cx + 5, pdp->sh - 10 - cy + 5);
+					cairo_move_to(cr, 10 + cx + 5, pdp->sh - 10 - cy - 5);
+					cairo_line_to(cr, 10 + cx - 5, pdp->sh - 10 - cy + 5);
+					cairo_stroke(cr);
+				}
+				lx = cx;
+				ly = cy;
+			}
+		}
+
+	} else {	/* Vectors */
+
+		for (i = 0; i < pdp->n; i++) {
+			int cx, cy;
+
+			if (pdp->ncols != NULL) {
+				cairo_set_source_rgb(cr,
+					pdp->ncols[i].rgb[0],
+					pdp->ncols[i].rgb[1],
+					pdp->ncols[i].rgb[2]);
+			}
+
+			lx = (int)((pdp->x1[i] - pdp->mnx) * pdp->scx + 0.5);
+			ly = (int)((pdp->yy[0][i] - pdp->mny) * pdp->scy + 0.5);
+
+			cx = (int)((pdp->x2[i] - pdp->mnx) * pdp->scx + 0.5);
+			cy = (int)((pdp->yy[1][i] - pdp->mny) * pdp->scy + 0.5);
+
+			cairo_move_to(cr, 10 + lx, pdp->sh - 10 - ly);
+			cairo_line_to(cr, 10 + cx, pdp->sh - 10 - cy);
+			cairo_stroke(cr);
+
+			if (pdp->flags & PLOTF_VECCROSSES) {
+				cairo_move_to(cr, 10 + cx - 5, pdp->sh - 10 - cy - 5);
+				cairo_line_to(cr, 10 + cx + 5, pdp->sh - 10 - cy + 5);
+				cairo_move_to(cr, 10 + cx + 5, pdp->sh - 10 - cy - 5);
+				cairo_line_to(cr, 10 + cx - 5, pdp->sh - 10 - cy + 5);
+				cairo_stroke(cr);
+			}
+
+			if (pdp->ntext != NULL) {
+				cairo_move_to(cr, 10 + cx + 5, pdp->sh - 10 - cy + 7);
+				cairo_show_text(cr, pdp->ntext[i]);
+			}
+		}
+	}
+
+	/* Extra points */
+	if (pdp->x7 != NULL && pdp->y7 != NULL && pdp->m > 0) {
+		cairo_set_source_rgb(cr, 210.0/255.0, 150.0/255.0, 0.0);
+
+		for (i = 0; i < pdp->m; i++) {
+			lx = (int)((pdp->x7[i] - pdp->mnx) * pdp->scx + 0.5);
+			ly = (int)((pdp->y7[i] - pdp->mny) * pdp->scy + 0.5);
+
+			if (pdp->mcols != NULL) {
+				cairo_set_source_rgb(cr,
+					pdp->mcols[i].rgb[0],
+					pdp->mcols[i].rgb[1],
+					pdp->mcols[i].rgb[2]);
+			}
+
+			cairo_move_to(cr, 10 + lx - 5, pdp->sh - 10 - ly);
+			cairo_line_to(cr, 10 + lx + 5, pdp->sh - 10 - ly);
+			cairo_move_to(cr, 10 + lx, pdp->sh - 10 - ly - 5);
+			cairo_line_to(cr, 10 + lx, pdp->sh - 10 - ly + 5);
+			cairo_stroke(cr);
+
+			if (pdp->mtext != NULL) {
+				cairo_move_to(cr, 10 + lx + 5, pdp->sh - 10 - ly - 7);
+				cairo_show_text(cr, pdp->mtext[i]);
+			}
+		}
+	}
+
+	/* General vectors */
+	if (pdp->x8 != NULL && pdp->y8 != NULL && pdp->x9 != NULL && pdp->y9 != NULL && pdp->o > 0) {
+		cairo_set_source_rgb(cr, 150.0/255.0, 255.0/255.0, 255.0/255.0);
+
+		for (i = 0; i < pdp->o; i++) {
+			int cx, cy;
+
+			lx = (int)((pdp->x8[i] - pdp->mnx) * pdp->scx + 0.5);
+			ly = (int)((pdp->y8[i] - pdp->mny) * pdp->scy + 0.5);
+
+			cx = (int)((pdp->x9[i] - pdp->mnx) * pdp->scx + 0.5);
+			cy = (int)((pdp->y9[i] - pdp->mny) * pdp->scy + 0.5);
+
+			if (pdp->ocols != NULL) {
+				cairo_set_source_rgb(cr,
+					pdp->ocols[i].rgb[0],
+					pdp->ocols[i].rgb[1],
+					pdp->ocols[i].rgb[2]);
+			}
+
+			cairo_move_to(cr, 10 + lx, pdp->sh - 10 - ly);
+			cairo_line_to(cr, 10 + cx, pdp->sh - 10 - cy);
+			cairo_stroke(cr);
+		}
+	}
+
+	/* General symbols and text */
+	if (pdp->xp != NULL && pdp->yp != NULL && pdp->p > 0) {
+
+		for (i = 0; i < pdp->p; i++) {
+			int cx, cy;
+
+			if (pdp->mcols != NULL) {
+				cairo_set_source_rgb(cr,
+					pdp->mcols[i].rgb[0],
+					pdp->mcols[i].rgb[1],
+					pdp->mcols[i].rgb[2]);
+			} else {
+				cairo_set_source_rgb(cr,
+					plot_colors[i % MXGPHS][0] / 255.0,
+					plot_colors[i % MXGPHS][1] / 255.0,
+					plot_colors[i % MXGPHS][2] / 255.0);
+			}
+
+			cx = (int)((pdp->xp[i] - pdp->mnx) * pdp->scx + 0.5);
+			cy = (int)((pdp->yp[i] - pdp->mny) * pdp->scy + 0.5);
+			cx += 10;
+			cy += 10;
+			cy = pdp->sh - cy;
+
+			switch (pdp->tp[i]) {
+				case plotDiagCross:
+					cairo_move_to(cr, cx - 5, cy - 5);
+					cairo_line_to(cr, cx + 5, cy + 5);
+					cairo_move_to(cr, cx + 5, cy - 5);
+					cairo_line_to(cr, cx - 5, cy + 5);
+					cairo_stroke(cr);
+					break;
+				case plotOrthCross:
+					cairo_move_to(cr, cx - 5, cy);
+					cairo_line_to(cr, cx + 5, cy);
+					cairo_move_to(cr, cx, cy - 5);
+					cairo_line_to(cr, cx, cy + 5);
+					cairo_stroke(cr);
+					break;
+				case plotSquare:
+					cairo_rectangle(cr, cx - 5, cy - 5, 10, 10);
+					cairo_stroke(cr);
+					break;
+				case plotDiamond:
+					cairo_move_to(cr, cx, cy - 5);
+					cairo_line_to(cr, cx + 5, cy);
+					cairo_line_to(cr, cx, cy + 5);
+					cairo_line_to(cr, cx - 5, cy);
+					cairo_close_path(cr);
+					cairo_stroke(cr);
+					break;
+				case plotUpTriang:
+					cairo_move_to(cr, cx - 5, cy + 5);
+					cairo_line_to(cr, cx, cy - 5);
+					cairo_line_to(cr, cx + 5, cy + 5);
+					cairo_close_path(cr);
+					cairo_stroke(cr);
+					break;
+				case plotDownTriang:
+					cairo_move_to(cr, cx - 5, cy - 5);
+					cairo_line_to(cr, cx + 5, cy - 5);
+					cairo_line_to(cr, cx, cy + 5);
+					cairo_close_path(cr);
+					cairo_stroke(cr);
+					break;
+				case plotNoSym:
+				default:
+					break;
+			}
+
+			if (pdp->ptext != NULL && pdp->ptext[i] != NULL) {
+				cairo_move_to(cr, cx + 10, cy + 13);
+				cairo_show_text(cr, pdp->ptext[i]);
+			}
+		}
+	}
+}
+
+#endif /* UNIX_WAYLAND */
+
 /***********************************************************************/
 /* Nice graph labeling functions */
 

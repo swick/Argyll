@@ -72,7 +72,7 @@ static inst_code
 munki_init_coms(inst *pp, baud_rate br, flow_control fc, double tout) {
 	munki *p = (munki *) pp;
 	int se;
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 	/* Some Linux drivers fail to start every second time the device is opened */
 	/* if no clear halt is done on open, and some do the opposite. So */
 	/* reset after close to avoid the problem in all cases. */ 

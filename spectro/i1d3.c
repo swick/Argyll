@@ -2833,7 +2833,7 @@ i1d3_init_coms(inst *pp, baud_rate br, flow_control fc, double tout) {
 	/* On Linux, the i1d3 doesn't seem to close properly, and won't re-open, */
 	/* something to do with detaching the default HID driver ? - */
 	/* so we have to reset before close */
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 	usbflags |= icomuf_detach;
 	usbflags |= icomuf_reset_before_close;
 #endif

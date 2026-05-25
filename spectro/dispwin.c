@@ -1255,13 +1255,13 @@ disppath **get_displays() {
 		int ndisps = 0;
 
 		if ((disps = (disppath **)calloc(sizeof(disppath *), 1 + 1)) == NULL) {
-			debugr("get_displays failed on malloc\n");
+			debug("get_displays failed on malloc\n");
 			return NULL;
 		}
 
 		if ((disps[ndisps] = (disppath *)calloc(sizeof(disppath), 1)) == NULL) {
 			free(disps);
-			debugr("get_displays failed on malloc\n");
+			debug("get_displays failed on malloc\n");
 			return NULL;
 		}
 

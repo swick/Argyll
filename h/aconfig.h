@@ -77,7 +77,7 @@
 # endif
 #endif
 
-#ifdef UNIX_X11
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 # define USE_UCMM		/* Enable the Unix micro CMM */
 #endif
 

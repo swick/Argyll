@@ -83,7 +83,7 @@
 #include <setupapi.h>
 #endif
 
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 #include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -436,7 +436,7 @@ int hid_get_paths(icompaths *p) {
 #endif	/* MAC_OS_X_VERSION_MIN_REQUIRED < 1060 */
 #endif /* UNIX_APPLE */
 
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 
 	/* This is how we'd go about adding HID support for Linux, IF it */
 	/* was actually capable of communicating application composed reports - */
@@ -489,7 +489,7 @@ int hid_get_paths(icompaths *p) {
 		}
 	}
 #endif /* NEVER */
-#endif /* UNIX_X11 */
+#endif /* UNIX_X11 || UNIX_WAYLAND */
 
 	a1logd(p->log, 8, "icoms_get_paths: returning %d paths and ICOM_OK\n",p->ndpaths[dtix_combined]);
 
@@ -1207,7 +1207,7 @@ int hid_copy_hid_idevice(icoms *d, icompath *s) {
 	IOObjectRetain(d->hidd->ioob);
 #endif	/* MAC_OS_X_VERSION_MIN_REQUIRED < 1060 */
 #endif	/* UNIX_APPLE */
-#if defined (UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 #endif
 	if (s->hidd->SerialNumber != NULL 
 	 && (d->hidd->SerialNumber = strdup(s->hidd->SerialNumber)) == NULL) {
@@ -1236,7 +1236,7 @@ void hid_del_hid_idevice(struct hid_idevice *hidd) {
 		IOObjectRelease(hidd->ioob);
 #endif	/* MAC_OS_X_VERSION_MIN_REQUIRED < 1060 */
 #endif	/* UNIX_APPLE */
-#if defined (UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 #endif
 	if (hidd->SerialNumber != NULL)
 		free(hidd->SerialNumber);

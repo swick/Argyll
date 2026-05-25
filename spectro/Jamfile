@@ -166,7 +166,7 @@ Library libinstapp : instappsup.c ;
 # Support file
 #Object alphix : ../target/alphix.c ;
 
-LINKLIBS = libinst libinstapp 
+LINKLIBS = libinst libinstapp
            ../xicc/libxcolorants ../xicc/libxicc
            ../gamut/libgamut
            ../rspl/librspl ../cgats/libcgats
@@ -174,7 +174,7 @@ LINKLIBS = libinst libinstapp
 		   ../ccast/libccast $(SSLLIB) ../yajl/libyajl
            $(TIFFLIB) $(JPEGLIB) $(PNGLIB) $(ZLIB)
            ../numlib/libui libconv ../numlib/libnum
-           $(CMMLIBS) ;
+           $(CMMLIBS)  ;
 
 if $(USE_USB) = true {
 	if $(LIBUSB_IS_DLL) = true {

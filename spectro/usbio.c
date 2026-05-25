@@ -101,7 +101,7 @@ static int icoms_usb_wait_io(
 #if defined(UNIX_APPLE)
 # include "usbio_ox.c"
 #endif
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 # if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__FreeBSD_kernel__)
 #  include "usbio_bsd.c"
 # else

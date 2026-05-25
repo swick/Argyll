@@ -88,7 +88,7 @@ LINKLIBS = ../plot/libvrml $(LINKLIBS) ;
 # Verifyer 
 Main colverify : colverify.c ;
 
-LINKLIBS = libprof ../gamut/libgammap $(LINKLIBS) $(TIFFLIB) $(JPEGLIB) ;
+LINKLIBS = libprof ../gamut/libgammap $(LINKLIBS) $(TIFFLIB) $(JPEGLIB)  ;
 
 # Full profile generator
 Main colprof : colprof.c : : : $(TIFFINC) $(JPEGINC) ;

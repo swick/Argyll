@@ -763,7 +763,7 @@ spydX2_init_coms(inst *pp, baud_rate br, flow_control fc, double tout) {
 
 	a1logd(p->log, 2, "spydX2_init_coms: about to init USB\n");
 
-#if defined(UNIX_X11)
+#if defined(UNIX_X11) || defined(UNIX_WAYLAND)
     /* On Linux, it doesn't seem to close properly, and won't re-open */
     usbflags |= icomuf_detach;
     usbflags |= icomuf_reset_before_close;

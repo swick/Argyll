@@ -33,6 +33,8 @@ Library libgammap : gammap.c nearsmth.c ;
 LINKLIBS = libgammap libgamut ../xicc/libxicc ../rspl/librspl ../icc/libicc ../cgats/libcgats
            ../plot/libplot ../numlib/libnum ../numlib/libui ../plot/libvrml ;
 
+LINKFLAGS += $(GUILINKFLAGS) ;
+
 # Utilities
 Main viewgam : viewgam.c ;
 

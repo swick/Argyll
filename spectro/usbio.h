@@ -153,7 +153,7 @@ struct usb_idevice {
 };
 # endif	/* OS X */
 
-# if defined(UNIX_X11)
+# if defined(UNIX_X11) || defined(UNIX_WAYLAND)
 
 #  if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
 
