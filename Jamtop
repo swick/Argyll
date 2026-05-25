@@ -133,7 +133,7 @@ if $(UNIX) {
 			LINKFLAGS += ;
 			GUILINKFLAGS += -L$(LibWinD) -g -lX11 -lXext -lXxf86vm -lXinerama -lXrandr -lXau -lXdmcp -lXss -L/usr/local/lib ;
 		} else {
-			LINKFLAGS += -ldl -lrt ;
+			LINKFLAGS += -ldl -lrt -llzma ;
 			GUILINKFLAGS += -L$(LibWinD) -lX11 -lXext -lXxf86vm -lXinerama -lXrandr -lXau -lXdmcp -lXss ;
 		}
 		# HDRS += $(LibWinH) ; 

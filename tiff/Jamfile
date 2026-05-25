@@ -52,7 +52,7 @@ LIBSRCS = tif_fax3.c tif_aux.c tif_close.c tif_codec.c tif_fax3sm.c tif_predict.
         tif_lzw.c tif_next.c tif_open.c tif_packbits.c tif_print.c 
         tif_read.c tif_swab.c tif_strip.c tif_thunder.c tif_tile.c 
         tif_version.c tif_warning.c tif_write.c tif_extension.c
-        tif_jpeg.c tif_ojpeg.c ;
+        tif_jpeg.c tif_ojpeg.c tif_lzma.c ;
 
 if $(UNIX) {
 	LIBSRCS += tif_unix.c ;
